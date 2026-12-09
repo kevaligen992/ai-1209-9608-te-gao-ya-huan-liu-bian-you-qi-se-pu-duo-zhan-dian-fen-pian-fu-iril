@@ -1,0 +1,3 @@
+# Python 3.11 standard library only; zero external runtime packages required.
+# All numerical alignment, SQLite WAL state management, HTTP server, and CLI tools
+# rely exclusively on built-in modules.

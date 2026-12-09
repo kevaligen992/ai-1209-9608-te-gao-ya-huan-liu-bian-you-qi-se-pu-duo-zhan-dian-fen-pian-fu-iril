@@ -1,0 +1,18 @@
+[build-system]
+requires = []
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "hvdc-dga-fusion"
+version = "0.1.0"
+description = "Multi-station HVDC converter transformer DGA shard reduction and snapshot ledger"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = []
+
+[project.scripts]
+hvdc-dga-fusion = "hvdc_dga_fusion.cli:main"
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]
