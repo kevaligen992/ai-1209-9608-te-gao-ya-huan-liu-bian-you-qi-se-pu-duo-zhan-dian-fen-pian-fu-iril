@@ -17,6 +17,8 @@ PYTHONPATH=src pytest -q
 PYTHONPATH=src python3 -m hvdc_dga_fusion.cli demo
 PYTHONPATH=src python3 -m hvdc_dga_fusion.cli bench --items 400
 PYTHONPATH=src python3 -m hvdc_dga_fusion.cli fault-replay
+PYTHONPATH=src python3 -m hvdc_dga_fusion.cli correction-replay
+PYTHONPATH=src python3 -m hvdc_dga_fusion.cli correction-bench --items 400
 
 # 3. Start local stdlib HTTP API server
 PYTHONPATH=src python3 -m hvdc_dga_fusion.cli serve --host 0.0.0.0 --port 8000
@@ -29,6 +31,7 @@ PYTHONPATH=src python3 -m hvdc_dga_fusion.cli serve --host 0.0.0.0 --port 8000
 - **Strict slot & causal isolation**: offline chromatograph calibration slots, sentinel-masked dead channels, and future-timestamped frames contribute zero weight to moments, gas ratios, and classifier steps.
 - **Numerical stability**: handles large constant CO/H2 background offsets without cancellation drift, zero-variance channel runs without division errors, and extreme concentration or logit magnitudes without overflow/underflow.
 - **Transactional calibration ledger**: SQLite WAL storage with `BEGIN IMMEDIATE` optimistic lock verification (`expected_lock_rev`), idempotent commit deduplication, late-shard retraction, and version rollback isolation across downstream accumulators.
+- **False-alarm correction & reconciliation**: retracting a false alarm invalidates *only* commits that actually carry the retracted shard (later normal shards stay in the ledger), suspends the affected verdicts, and immediately rebuilds authoritative gas ratios and classifier weights from a durable canonical frame store. Out-of-order supplementary (`补报`) records land in a SQLite correction inbox first (surviving process interruption), and a single O(N) reconciliation converges ratios and weights to the bit-exact error-free full-batch result. A system-derived `validity` block marks every result usable or suspended by scope, so unaffected stations keep producing data and judgments while false-alarm-affected discriminators are disabled.
 
 ## HTTP Endpoints
 
@@ -37,8 +40,16 @@ PYTHONPATH=src python3 -m hvdc_dga_fusion.cli serve --host 0.0.0.0 --port 8000
 - `POST /api/v1/dga/fuse`: ingest station DGA shards, perform reduction, weight accumulation, and ledger commit.
 - `GET /api/v1/snapshots`: inspect active calibration rules, lock revision, and committed shard summaries.
 - `POST /api/v1/snapshots/rollback`: roll back active calibration version and quarantine invalidated accumulator state.
-- `POST /api/v1/shards/retract`: retract a late/faulty station shard and recompute active fault state.
+- `POST /api/v1/shards/retract`: retract a late/faulty station shard, narrow-invalidate its commits, suspend affected verdicts, and synchronously rebuild corrected state.
+- `POST /api/v1/corrections` (alias `/api/v1/correction`, `/api/v1/shards/correct`): durably ingest out-of-order supplementary/backfill reports into the correction inbox (`{"records": [...], "correction_id": "..."}`); `{"reconcile": true}` rebuilds immediately.
+- `POST /api/v1/dga/correct`: one-shot correction = durable ingest + authoritative full-batch reconciliation.
+- `POST /api/v1/corrections/reconcile`: rebuild gas ratios and fault weights over the whole canonical store (retracted shards excluded).
+- `POST /api/v1/corrections/recover`: resume and apply inbox records still awaiting computation after an interruption.
+- `GET /api/v1/corrections`: inbox batches, pending counts, latest reconciliation, retracted shards, and suspended judgments.
+- `GET /api/v1/judgments`: every registered verdict with its `judgment_enabled`/`verdict_status` and the authoritative corrected judgment.
 - `GET /api/v1/replay/parity`: execute on-demand single/micro/full/shuffled/padded parity verification.
+
+Each `/api/v1/dga/fuse` response carries a `validity` block (`usable`, `judgment_enabled`, `status`, `affected_shards`, …) computed from ledger retraction/suspension state and the open correction inbox.
 
 ## Optional Docker Compose Deployment
 

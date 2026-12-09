@@ -123,6 +123,8 @@ class RetractionReport:
     new_lock_rev: int
     active_calib_version: str
     reset_weights_flat: tuple[float, ...] = ()
+    suspended_verdicts: tuple[str, ...] = ()
+    retracted_record_count: int = 0
 
     def to_dict(self) -> dict[str, object]:
         return {
@@ -131,4 +133,34 @@ class RetractionReport:
             "new_lock_rev": self.new_lock_rev,
             "active_calib_version": self.active_calib_version,
             "reset_weights_flat": list(self.reset_weights_flat),
+            "suspended_verdicts": list(self.suspended_verdicts),
+            "retracted_record_count": self.retracted_record_count,
+        }
+
+
+@dataclass(frozen=True)
+class ReconciliationReceipt:
+    """Audit receipt for an authoritative correction rebuild committed to the ledger."""
+
+    run_id: str
+    correction_id: str | None
+    calib_version: str
+    lock_rev: int
+    record_count: int
+    active_count: int
+    shard_ids: tuple[str, ...]
+    weights_flat: tuple[float, ...]
+    deduplicated: bool = False
+
+    def to_dict(self) -> dict[str, object]:
+        return {
+            "run_id": self.run_id,
+            "correction_id": self.correction_id,
+            "calib_version": self.calib_version,
+            "lock_rev": self.lock_rev,
+            "record_count": self.record_count,
+            "active_count": self.active_count,
+            "shard_ids": list(self.shard_ids),
+            "weights_flat": list(self.weights_flat),
+            "deduplicated": self.deduplicated,
         }

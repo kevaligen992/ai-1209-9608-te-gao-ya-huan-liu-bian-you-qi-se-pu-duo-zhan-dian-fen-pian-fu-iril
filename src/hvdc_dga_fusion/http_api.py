@@ -8,6 +8,7 @@ from typing import Any, Mapping
 from urllib.parse import urlparse
 
 from hvdc_dga_fusion.coordinator import HvdcDgaCoordinator
+from hvdc_dga_fusion.correction_reconcile.contracts import CorrectionError
 from hvdc_dga_fusion.gas_outlier_arbiter.contracts import ArbiterFenceError
 from hvdc_dga_fusion.grid_ckpt_ledger.contracts import (
     LedgerStateError,
@@ -21,10 +22,21 @@ ROUTE_TABLE: tuple[dict[str, str], ...] = (
     {"method": "GET", "path": "/routes", "summary": "Registered HTTP API routes"},
     {"method": "GET", "path": "/api/v1/snapshots", "summary": "Inspect calibration ledger and commits"},
     {"method": "GET", "path": "/api/v1/replay/parity", "summary": "Run five-mode numerical parity check"},
+    {"method": "GET", "path": "/api/v1/corrections", "summary": "Durable correction inbox, batches, and reconciliation state"},
+    {"method": "GET", "path": "/api/v1/corrections/status", "summary": "Correction inbox status alias"},
+    {"method": "GET", "path": "/api/v1/corrections/pending", "summary": "Pending correction records alias"},
+    {"method": "GET", "path": "/api/v1/judgments", "summary": "Per-verdict enabled/suspended usability and authoritative judgment"},
     {"method": "POST", "path": "/api/v1/dga/fuse", "summary": "Fuse station DGA records and commit snapshot"},
     {"method": "POST", "path": "/api/v1/snapshots/publish", "summary": "Publish new calibration version"},
     {"method": "POST", "path": "/api/v1/snapshots/rollback", "summary": "Roll back calibration snapshot version"},
     {"method": "POST", "path": "/api/v1/shards/retract", "summary": "Retract late or corrupted station shard"},
+    {"method": "POST", "path": "/api/v1/corrections", "summary": "Persist out-of-order supplementary/backfill reports to durable inbox"},
+    {"method": "POST", "path": "/api/v1/correction", "summary": "Singular alias for correction intake"},
+    {"method": "POST", "path": "/api/v1/shards/correction", "summary": "Submit shard correction/backfill records"},
+    {"method": "POST", "path": "/api/v1/corrections/reconcile", "summary": "Rebuild gas ratios and weights over the canonical store"},
+    {"method": "POST", "path": "/api/v1/corrections/recover", "summary": "Resume and apply pending corrections after interruption"},
+    {"method": "POST", "path": "/api/v1/dga/correct", "summary": "Ingest correction records and reconcile authoritative state"},
+    {"method": "POST", "path": "/api/v1/shards/correct", "summary": "Submit shard correction/backfill records (optional immediate reconcile)"},
 )
 
 
@@ -58,6 +70,16 @@ class DgaRouter:
                 return 200, self._coord.get_snapshot_status()
             if verb == "GET" and path == "/api/v1/replay/parity":
                 return 200, self._coord.run_parity_check(count=30)
+
+            if verb == "GET" and path in (
+                "/api/v1/corrections",
+                "/api/v1/corrections/status",
+                "/api/v1/corrections/pending",
+            ):
+                return 200, self._coord.get_correction_status()
+
+            if verb == "GET" and path == "/api/v1/judgments":
+                return 200, self._coord.get_judgment_status()
 
             if verb == "POST" and path == "/api/v1/dga/fuse":
                 records = body.get("records")
@@ -108,6 +130,46 @@ class DgaRouter:
                 )
                 return 200, res
 
+            if verb == "POST" and path in (
+                "/api/v1/corrections",
+                "/api/v1/correction",
+                "/api/v1/shards/correct",
+                "/api/v1/shards/correction",
+                "/api/v1/dga/correct",
+            ):
+                records = body.get("records")
+                if not isinstance(records, list):
+                    return 400, {"error": "records (list) is required"}
+                correction_id = body.get("correction_id") or body.get("correction_key")
+                correction_id = str(correction_id).strip() if correction_id else None
+                reconcile_now = bool(body.get("reconcile", path == "/api/v1/dga/correct"))
+                if path == "/api/v1/dga/correct":
+                    res = self._coord.correct_records(
+                        records=records,
+                        correction_id=correction_id,
+                        cutoff_ts_ms=body.get("cutoff_ts_ms"),
+                    )
+                else:
+                    res = self._coord.submit_correction(
+                        records=records,
+                        correction_id=correction_id,
+                        reconcile=reconcile_now,
+                        cutoff_ts_ms=body.get("cutoff_ts_ms"),
+                    )
+                return 200, res
+
+            if verb == "POST" and path == "/api/v1/corrections/reconcile":
+                res = self._coord.reconcile_corrections(
+                    correction_id=str(body["correction_id"]).strip() if body.get("correction_id") else None,
+                    run_id=str(body["run_id"]).strip() if body.get("run_id") else None,
+                    cutoff_ts_ms=body.get("cutoff_ts_ms"),
+                )
+                return 200, res
+
+            if verb == "POST" and path == "/api/v1/corrections/recover":
+                res = self._coord.recover_pending_corrections()
+                return 200, res
+
             return 404, {"error": "route not found", "method": verb, "path": path}
 
         except OptimisticLockConflict as exc:
@@ -118,7 +180,7 @@ class DgaRouter:
             }
         except VersionNotFoundError as exc:
             return 404, {"error": str(exc)}
-        except (FeedValidationError, ArbiterFenceError, LedgerStateError, ValueError) as exc:
+        except (FeedValidationError, ArbiterFenceError, CorrectionError, LedgerStateError, ValueError) as exc:
             return 422, {"error": str(exc)}
 
 

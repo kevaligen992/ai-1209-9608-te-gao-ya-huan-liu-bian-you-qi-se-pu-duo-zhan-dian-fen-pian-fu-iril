@@ -9,6 +9,10 @@ from typing import Sequence
 
 from hvdc_dga_fusion.chroma_replay_bench.service import ChromaReplayVerifier
 from hvdc_dga_fusion.coordinator import HvdcDgaCoordinator
+from hvdc_dga_fusion.correction_reconcile.service import (
+    run_correction_budget_probe,
+    run_correction_scenario,
+)
 from hvdc_dga_fusion.http_api import make_http_server
 
 
@@ -27,6 +31,18 @@ def build_parser() -> argparse.ArgumentParser:
     bench_p.add_argument("--batch-size", type=int, default=16, help="Micro-batch size")
 
     sub.add_parser("fault-replay", help="Replay numerical, causal, and ledger rollback faults")
+
+    corr_replay_p = sub.add_parser(
+        "correction-replay",
+        help="Replay false-alarm retraction, out-of-order backfill, restart recovery, and parity",
+    )
+
+    corr_bench_p = sub.add_parser(
+        "correction-bench",
+        help="Measure 400-record correction time/peak-memory budget vs full-batch verification",
+    )
+    corr_bench_p.add_argument("--items", type=int, default=400, help="Number of correction records")
+    corr_bench_p.add_argument("--seed", type=int, default=2026, help="Synthetic stream seed")
 
     serve_p = sub.add_parser("serve", help="Start HTTP diagnostic API server")
     serve_p.add_argument("--host", default="0.0.0.0", help="Bind host")
@@ -66,6 +82,16 @@ def run_cli(argv: Sequence[str] | None = None) -> int:
         report = verifier.run_adversarial_fault_replay()
         print(json.dumps(report.to_dict(), ensure_ascii=False, indent=2))
         return 0 if report.passed else 1
+
+    if args.command == "correction-replay":
+        report = run_correction_scenario()
+        print(json.dumps(report, ensure_ascii=False, indent=2))
+        return 0 if report.get("passed") else 1
+
+    if args.command == "correction-bench":
+        report = run_correction_budget_probe(items=max(64, int(args.items)), seed=int(args.seed))
+        print(json.dumps(report, ensure_ascii=False, indent=2))
+        return 0 if report.get("budget_ok") else 1
 
     if args.command == "serve":
         server, coord = make_http_server(host=args.host, port=args.port, db_path=args.db)
